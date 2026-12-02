@@ -29,6 +29,7 @@ FILTERS = {
     "evaluation_policy_scores": ("horizon_days", "cost_ratio", "policy"),
     "evaluation_policy_comparisons": ("horizon_days", "cost_ratio"),
     "evaluation_policy_decisions": ("station", "horizon_days", "model", "issue_date", "cost_ratio"),
+    "evaluation_prior_sensitivity": ("horizon_days",),
     "evaluation_onset_accounting": ("station", "horizon_days"),
     "evaluation_episode_detection": ("station", "horizon_days", "model", "cost_ratio"),
     "evaluation_warning_clusters": ("station", "horizon_days", "model", "cost_ratio"),
