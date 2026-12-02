@@ -98,6 +98,12 @@ ARTIFACTS = {
          "probability", "chronological_available", "chronological_alert"),
         "Historical per-case policy decisions; future labels are retrospective outcomes.",
     ),
+    "evaluation_prior_sensitivity": (
+        "warning_evaluation/prior_sensitivity.csv",
+        ("component", "prior", "horizon_days", "brier", "comparison",
+         "difference", "lo", "hi"),
+        "Historical prior-strength sensitivity (0/5/10/20/50/100); not post-hoc model tuning.",
+    ),
     "evaluation_onset_accounting": (
         "warning_evaluation/onset_accounting.csv",
         ("horizon_days", "node", "onset", "reason"),
