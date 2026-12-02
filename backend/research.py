@@ -130,7 +130,7 @@ ARTIFACTS = {
     "evaluation_detection_burden": (
         "warning_evaluation/detection_burden.csv",
         ("horizon_days", "series", "n_issue_days", "alerts_per_100", "detection"),
-        "Descriptive in-sample risk ranking versus alert burden; NOT deployable threshold selection.",
+        "Descriptive in-sample risk ranking versus alert burden; NOT a deployable threshold policy.",
     ),
 }
 MAX_BYTES = 32 * 1024 * 1024
