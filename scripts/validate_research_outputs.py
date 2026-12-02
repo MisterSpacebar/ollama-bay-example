@@ -167,6 +167,9 @@ def _phase4_metadata_check(root: Path, issues: list[dict]) -> dict:
     exported directory has not been generated yet.
     """
     base = root / "warning_evaluation"
+    if not base.resolve().is_relative_to(root.resolve()):
+        _issue(issues, "error", "warning_evaluation", "Phase 4 directory escapes research root")
+        return {"warning_evaluation": {"status": "invalid"}}
     phase4_names = {
         "heldout_climatology.csv", "brier_scores.csv", "brier_comparisons.csv",
         "policy_decisions.csv", "policy_scores.csv", "policy_comparisons.csv",
@@ -209,6 +212,10 @@ def _phase4_metadata_check(root: Path, issues: list[dict]) -> dict:
     for filename, plan in plans.items():
         name = "warning_evaluation/" + filename
         path = base / filename
+        if not path.resolve().is_relative_to(root.resolve()):
+            _issue(issues, "error", name, "Phase 4 metadata path escapes research root")
+            findings[name] = {"status": "invalid"}
+            continue
         if not path.is_file():
             _issue(issues, "warning", name, "Phase 4 metadata missing; lineage not fully verifiable")
             findings[name] = {"status": "missing"}
@@ -242,6 +249,8 @@ def _phase4_metadata_check(root: Path, issues: list[dict]) -> dict:
                 raise ValueError(f"Unrecognized metadata output names: {sorted(unknown)}")
             for file_name in plan["outputs"]:
                 result = base / file_name
+                if not result.resolve().is_relative_to(root.resolve()):
+                    raise ValueError(f"Output path escapes research root: {file_name}")
                 record = declared.get(file_name, {})
                 claimed = record.get("sha256")
                 if not result.is_file() and not record:
