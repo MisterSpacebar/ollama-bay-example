@@ -19,10 +19,22 @@ FILTERS = {
     "episode_summary": ("station", "threshold_mg_l"),
     "episode_runs": ("station", "threshold_mg_l"),
     "transitions": ("station",),
-    "markov_summary": (),
+    "markov_summary": ("metric", "block_scheme"),
     "warning_scores": ("horizon_days", "model"),
     "warning_hindcasts": ("station", "horizon_days", "model", "issue_date"),
     "warning_snapshot": ("station", "issue_date"),
+    "evaluation_climatology": ("station", "horizon_days", "issue_date"),
+    "evaluation_brier_scores": ("horizon_days", "model"),
+    "evaluation_brier_comparisons": ("horizon_days", "model", "reference"),
+    "evaluation_policy_scores": ("horizon_days", "cost_ratio", "policy"),
+    "evaluation_policy_comparisons": ("horizon_days", "cost_ratio"),
+    "evaluation_policy_decisions": ("station", "horizon_days", "model", "issue_date", "cost_ratio"),
+    "evaluation_onset_accounting": ("station", "horizon_days"),
+    "evaluation_episode_detection": ("station", "horizon_days", "model", "cost_ratio"),
+    "evaluation_warning_clusters": ("station", "horizon_days", "model", "cost_ratio"),
+    "evaluation_episode_summary": ("horizon_days", "model", "cost_ratio"),
+    "evaluation_episode_comparisons": ("horizon_days", "metric", "cost_ratio"),
+    "evaluation_detection_burden": ("horizon_days", "series"),
 }
 
 
@@ -70,6 +82,11 @@ def render_research_panel(api_base: str) -> None:
                                          key="research_threshold")
                 if threshold != "All":
                     filters["threshold_mg_l"] = float(threshold)
+            if "cost_ratio" in supported:
+                ratio = st.selectbox("Missed-event:false-warning cost", ["All", "2:1", "5:1", "10:1"],
+                                     key="research_cost_ratio")
+                if ratio != "All":
+                    filters["cost_ratio"] = int(ratio.split(":")[0])
         with b:
             if "horizon_days" in supported:
                 horizon = st.selectbox("Historical horizon", ["All", "1", "3", "7"],
@@ -80,11 +97,27 @@ def render_research_panel(api_base: str) -> None:
                 model = st.text_input("Exact model name (optional)", key="research_model")
                 if model.strip():
                     filters["model"] = model.strip()
+            if "policy" in supported:
+                policy = st.text_input("Exact policy name (optional)", key="research_policy")
+                if policy.strip():
+                    filters["policy"] = policy.strip()
+            if "block_scheme" in supported:
+                block = st.text_input("Exact Markov block scheme (optional)",
+                                      key="research_block_scheme")
+                if block.strip():
+                    filters["block_scheme"] = block.strip()
         with c:
             if "issue_date" in supported:
                 date = st.text_input("Historical issue date (YYYY-MM-DD)", key="research_date")
                 if date.strip():
                     filters["issue_date"] = date.strip()
+            for field, title in (("metric", "Exact metric name (optional)"),
+                                 ("reference", "Exact reference model (optional)"),
+                                 ("series", "Exact ranked-series name (optional)")):
+                if field in supported:
+                    value = st.text_input(title, key="research_" + field)
+                    if value.strip():
+                        filters[field] = value.strip()
             limit = st.slider("Rows per query", 5, 60, 20, 5, key="research_limit")
 
         if st.button("Query research output", key="query_research"):
@@ -141,6 +174,7 @@ def render_research_panel(api_base: str) -> None:
         else:
             answer = ""
             tools = []
+            timings = []
             error = None
             status_box = st.empty()
             try:
@@ -165,6 +199,8 @@ def render_research_panel(api_base: str) -> None:
                             answer += str(event["token"])
                         if "tool" in event:
                             tools.append(str(event["tool"]))
+                        if "timing" in event:
+                            timings.append(event["timing"])
                         if "error" in event:
                             error = str(event["error"])
             except (requests.RequestException, ValueError, json.JSONDecodeError) as exc:
@@ -172,7 +208,7 @@ def render_research_panel(api_base: str) -> None:
             status_box.empty()
             st.session_state.research_chat_result = {
                 "question": question.strip(), "answer": answer,
-                "tools": tools, "error": error,
+                "tools": tools, "timings": timings, "error": error,
             }
 
     chat = st.session_state.get("research_chat_result")
@@ -183,6 +219,10 @@ def render_research_panel(api_base: str) -> None:
         if chat.get("tools"):
             with st.expander("Research tool activity", expanded=False):
                 st.code("\n".join(chat["tools"]))
+        if chat.get("timings"):
+            with st.expander("Research agent timings", expanded=False):
+                st.dataframe(pd.DataFrame(chat["timings"]), use_container_width=True)
+                st.caption("Wall-clock measurements help diagnose latency; speedups are not guaranteed.")
         else:
             st.warning(
                 "The model did not invoke the research-output tool. "
