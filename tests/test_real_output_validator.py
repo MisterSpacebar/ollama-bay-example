@@ -97,6 +97,22 @@ class RealOutputValidatorTests(unittest.TestCase):
         self.assertEqual(result["status"], "fail")
         self.assertTrue(any("n_hindcast_cases" in v["message"] for v in result["issues"]))
 
+    def test_phase4_metadata_hash_mismatch_is_reported(self):
+        folder = self.root / "warning_evaluation"
+        folder.mkdir()
+        data = folder / "policy_scores.csv"
+        pd.DataFrame([{"horizon_days": 1, "cost_ratio": 5,
+                       "policy": "do_chrono", "n_issue_days": 2,
+                       "alerts_per_100": 50, "cost_per_100": 25}]).to_csv(data, index=False)
+        (folder / "evaluation_metadata.json").write_text(json.dumps({
+            "provenance": "observed_only", "inputs": {},
+            "outputs": {"policy_scores.csv": {"sha256": "0" * 64}},
+        }), encoding="utf-8")
+        result = validate(self.root)
+        self.assertEqual(result["status"], "fail")
+        self.assertTrue(any("Phase 4 output hash mismatch: policy_scores.csv"
+                            in item["message"] for item in result["issues"]))
+
     def test_running_api_parity_via_inprocess_http_client(self):
         make_warnings(self.root)
         app_client = TestClient(backend_main.app)
