@@ -239,3 +239,75 @@ and use the separate research-only chat input. This is a usability check;
 neither a successful validator nor an Ollama answer is a substitute for
 independent scientific calibration. If a browser or Ollama server is not
 available, note that those stages remain untested.
+
+
+## Research chat performance and Phase 4 warning evaluation
+
+The research-only agent now uses a **shorter, specialized system prompt** instead
+of sending the general CSV/pandas/FCM/chart prompt to Ollama on every request.
+The runtime defaults are conservative and configurable in the FastAPI process:
+
+```powershell
+$env:OLLAMA_RESEARCH_NUM_CTX = "8192"
+$env:OLLAMA_RESEARCH_NUM_PREDICT = "1024"
+$env:OLLAMA_RESEARCH_TOOL_ROUNDS = "4"
+```
+
+These settings affect `research_only=true` chat, **not** regular uploaded-data
+analysis. Smaller budgets may reduce latency but can limit detailed multi-artifact
+responses; adjust them based on measured local quality and speed.
+
+For research queries the backend caches up to 12 parsed, allowlisted CSV files
+by resolved pathname, byte size and modification time, avoiding repeated
+SHA-256 work and pandas parsing on repeated lookups. Changing an export's size
+or modification time invalidates its cache entry. As before, the tool does not
+allow arbitrary paths, interpolation, retraining, or access to raw measurements.
+The full API table view remains capped at 60 rows. When all rows fit the model
+context they are now included (rather than silently capping at 12); when they
+do not, the tool response explicitly reports `model_context_truncated`.
+
+The new optional read-only Phase 4 exports come from
+`trustworthy_outputs/warning_evaluation/` in
+`multinode-bay-imputation`. They include held-out climatology and Brier
+comparisons, cost-sensitive policy scores and decisions, onset accounting,
+episode-level detection and warning clusters, and descriptive detection versus
+burden curves. New filters include `cost_ratio`, `policy`, `reference`,
+`metric`, `block_scheme` and `series` when present in the selected file.
+Existing filters and `/api/research/query` remain compatible. The Streamlit
+research browser can inspect these files without a sensor upload. Missing Phase
+4 files are reported as missing, **not** fabricated.
+
+**Interpretation:** A Brier improvement is not automatically a useful alert
+policy. Cost ratios are missed event:false warning (2:1, 5:1, 10:1).
+Alert burden means alerts per **100 policy-evaluable hindcast issue-days**, not
+per all observed station-days. The ranked curve is retrospective and not a
+deployable threshold. Bootstrap uncertainty holds chronological thresholds
+fixed. No current/live warning, independently validated operational calibration,
+or causal claim is made by the app.
+
+### Diagnose local Ollama speed
+
+The chat SSE stream now includes non-sensitive `timing` events with model
+round-trip duration, tool duration, and Ollama token/timing counters when
+available. Streamlit displays these under **Research agent timings**. The
+existing backend still returns the final response in chunks **after** it is
+generated; these progress/timing events are not true token-by-token model
+streaming.
+
+Run an optional, fixed-prompt benchmark **against your locally running
+FastAPI+Ollama**:
+
+```powershell
+python -m scripts.benchmark_research_agent --api-url http://127.0.0.1:8000 --repeat 2
+```
+
+This runs three research-only questions per repetition, reports wall time,
+LLM/tool time, tokens and tool-call count, and never sends the local research
+files to an external service. It will not run in CI (which mocks Ollama);
+compare the before/after timing on the same hardware/model/settings. The
+benchmark records *speed*, not numerical correctness: separately check answers
+against the upstream exports with
+`python -m scripts.validate_research_outputs --root ".../trustworthy_outputs" --api-url http://127.0.0.1:8000`.
+
+The original scientific pipelines and all large datasets remain upstream;
+`BAY_RESEARCH_OUTPUT_DIR` continues to point to their **generated results**.
