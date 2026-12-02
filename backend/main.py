@@ -1410,6 +1410,12 @@ class ResearchQueryRequest(BaseModel):
     horizon_days: int | None = None
     model: str | None = None
     issue_date: str | None = None
+    metric: str | None = None
+    block_scheme: str | None = None
+    cost_ratio: int | None = None
+    policy: str | None = None
+    reference: str | None = None
+    series: str | None = None
     limit: int = 20
 
 
