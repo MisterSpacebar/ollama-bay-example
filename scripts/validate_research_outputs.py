@@ -155,6 +155,112 @@ def _metadata_check(root: Path, issues: list[dict]) -> dict:
         except (OSError, UnicodeError, ValueError, TypeError, json.JSONDecodeError) as exc:
             findings[meta_rel] = {"status": "invalid"}
             _issue(issues, "error", meta_rel, f"Metadata invalid: {exc}")
+    findings.update(_phase4_metadata_check(root, issues))
+    return findings
+
+
+def _phase4_metadata_check(root: Path, issues: list[dict]) -> dict:
+    """Verify locally available Phase 4 evaluation inputs and produced CSV hashes.
+
+    Do not trust paths embedded in metadata to choose a file: every file is
+    resolved from a fixed, reviewable allowlist. Phase 4 is optional when its
+    exported directory has not been generated yet.
+    """
+    base = root / "warning_evaluation"
+    phase4_names = {
+        "heldout_climatology.csv", "brier_scores.csv", "brier_comparisons.csv",
+        "policy_decisions.csv", "policy_scores.csv", "policy_comparisons.csv",
+        "prior_sensitivity.csv", "onset_accounting.csv", "episode_detection.csv",
+        "warning_clusters.csv", "episode_policy_summary.csv",
+        "episode_policy_comparisons.csv", "detection_burden.csv",
+    }
+    if not any((base / name).is_file() for name in phase4_names):
+        return {}
+    shared = {
+        "predictions": "transition_warning/hindcast_predictions.csv",
+        "windows": "transition_warning/warning_windows.csv",
+        "warning_metadata": "transition_warning/warning_metadata.json",
+        "episodes": "episode_dynamics/episode_table.csv",
+        "states": "episode_dynamics/station_day_states.csv",
+        "transitions": "episode_dynamics/observed_transitions.csv",
+        "policy_decisions": "warning_evaluation/policy_decisions.csv",
+    }
+    plans = {
+        "evaluation_metadata.json": {
+            "inputs": ("predictions", "windows", "warning_metadata",
+                       "episodes", "states", "transitions"),
+            "outputs": ("heldout_climatology.csv", "brier_scores.csv",
+                        "brier_comparisons.csv", "policy_decisions.csv",
+                        "policy_scores.csv", "policy_comparisons.csv",
+                        "prior_sensitivity.csv"),
+        },
+        "episode_evaluation_metadata.json": {
+            "inputs": ("episodes", "windows", "policy_decisions"),
+            "outputs": ("onset_accounting.csv", "episode_detection.csv",
+                        "warning_clusters.csv", "episode_policy_summary.csv",
+                        "episode_policy_comparisons.csv"),
+        },
+        "detection_burden_metadata.json": {
+            "inputs": ("policy_decisions",),
+            "outputs": ("detection_burden.csv",),
+        },
+    }
+    findings = {}
+    for filename, plan in plans.items():
+        name = "warning_evaluation/" + filename
+        path = base / filename
+        if not path.is_file():
+            _issue(issues, "warning", name, "Phase 4 metadata missing; lineage not fully verifiable")
+            findings[name] = {"status": "missing"}
+            continue
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(meta, dict) or meta.get("provenance") != "observed_only":
+                raise ValueError("Metadata must establish observed_only provenance")
+            matched, missing = 0, 0
+            for key in plan["inputs"]:
+                record = meta.get("inputs", {}).get(key, {})
+                source = (root / shared[key]).resolve()
+                if not source.is_relative_to(root.resolve()):
+                    raise ValueError(f"Input escapes research root: {key}")
+                claimed = record.get("sha256")
+                if not isinstance(claimed, str) or len(claimed) != 64:
+                    _issue(issues, "warning", name, f"Input hash missing: {key}")
+                    missing += 1
+                elif not source.is_file():
+                    _issue(issues, "warning", name, f"Cannot verify missing input: {key}")
+                    missing += 1
+                elif _hash(source) != claimed.lower():
+                    _issue(issues, "error", name, f"Phase 4 input hash mismatch: {key}")
+                else:
+                    matched += 1
+            declared = meta.get("outputs", {})
+            if not isinstance(declared, dict):
+                raise ValueError("Expected outputs metadata object")
+            unknown = set(declared) - set(plan["outputs"])
+            if unknown:
+                raise ValueError(f"Unrecognized metadata output names: {sorted(unknown)}")
+            for file_name in plan["outputs"]:
+                result = base / file_name
+                record = declared.get(file_name, {})
+                claimed = record.get("sha256")
+                if not result.is_file() and not record:
+                    continue  # prior sensitivity may be intentionally absent
+                if not isinstance(claimed, str) or len(claimed) != 64:
+                    _issue(issues, "warning", name, f"Output hash missing: {file_name}")
+                    missing += 1
+                elif not result.is_file():
+                    _issue(issues, "warning", name, f"Output missing: {file_name}")
+                    missing += 1
+                elif _hash(result) != claimed.lower():
+                    _issue(issues, "error", name, f"Phase 4 output hash mismatch: {file_name}")
+                else:
+                    matched += 1
+            findings[name] = {"status": "parsed", "source_hashes_verified": matched,
+                              "source_hashes_unavailable": missing, "sha256": _hash(path)}
+        except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError) as exc:
+            _issue(issues, "error", name, f"Phase 4 metadata invalid: {exc}")
+            findings[name] = {"status": "invalid"}
     return findings
 
 
