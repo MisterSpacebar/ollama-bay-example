@@ -88,6 +88,7 @@ class DeterministicResearchTests(unittest.TestCase):
         answer = "".join(e.get("token", "") for e in events)
         self.assertIn("79.17%", answer)
         self.assertIn("34.97 alert days", answer)
+        self.assertIn("warning clusters per 100", answer)
         self.assertIn("429 issue-days", answer)
         self.assertNotIn("reliable decision-making", answer)
         facts = [e["grounding"]["facts"] for e in events if "grounding" in e][0]
@@ -211,7 +212,9 @@ class DeterministicResearchTests(unittest.TestCase):
     def test_ambiguous_prompts_fall_back_without_guessing(self):
         for q in ("What is the risk?", "How is the 3-day model trained?",
                   "What does the ranked detection burden curve mean?",
-                  "Explain onset performance at station S1 for 3-day 5:1"):
+                  "Explain onset performance at station S1 for 3-day 5:1",
+                  "What is the policy cost per 100 at 3-day 5:1?",
+                  "What is the 3-day 5:1 policy probability?"):
             with self.subTest(q=q):
                 self.assertIsNone(match_intent(q))
         class Msg:
