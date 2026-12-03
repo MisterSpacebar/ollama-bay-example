@@ -151,6 +151,33 @@ class DeterministicResearchTests(unittest.TestCase):
         self.assertEqual(broken["status"], "unavailable")
         self.assertNotIn("0.0106", broken["answer"])
 
+    def test_brier_request_follows_named_do_history_not_markov(self):
+        write(self.root, "warning_evaluation/brier_scores.csv", [
+            {"horizon_days": 1, "model": "clim_state", "n": 549,
+             "events": 54, "brier": .085},
+            {"horizon_days": 1, "model": "do_history", "n": 549,
+             "events": 54, "brier": .0752},
+            {"horizon_days": 1, "model": "markov", "n": 549,
+             "events": 54, "brier": .084},
+        ])
+        write(self.root, "warning_evaluation/brier_comparisons.csv", [
+            {"horizon_days": 1, "reference": "clim_state",
+             "model": "do_history", "brier_reference_minus_model": .0098,
+             "lo": .0050, "hi": .0150},
+            {"horizon_days": 1, "reference": "clim_state",
+             "model": "markov", "brier_reference_minus_model": .001,
+             "lo": -.005, "hi": .008},
+        ])
+        result = resolve_question(
+            "Compare 1-day DO-history and state climatology held-out Brier scores"
+        )
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["facts"][0]["model"], "do_history")
+        self.assertEqual(result["facts"][0]["reference"], "clim_state")
+        self.assertIn("DO-history 0.0752", result["answer"])
+        self.assertIn("+0.0098", result["answer"])
+        self.assertNotIn("Markov", result["answer"])
+
     def test_all_markov_schemes_and_metrics_grounded_without_ollama(self):
         metrics = (
             "expected_consecutive_severe_days", "expected_consecutive_moderate_days",
