@@ -103,6 +103,12 @@ def match_intent(question: str) -> Intent | None:
     if "markov" in q and re.search(
             r"\b(?:bootstrap|uncertainty|block[\s-]*schemes?|schemes?)\b", q):
         return Intent("markov_uncertainty")
+    # Chronological cost-sensitive policies were never evaluated at 7 days.
+    # If such a policy is explicitly requested, fail closed instead of asking
+    # Ollama to infer a nonexistent policy score from a different artifact.
+    if (7 in horizons and ratios and re.search(r"\b(?:polic(?:y|ies)|warning)\b", q)
+            and not re.search(r"\b(?:brier|auc|probability|threshold)\b", q)):
+        return Intent("episode_policy", horizons, ratios, _models(q))
     if (horizons and ratios
             and re.search(r"\b(?:detection|detect(?:ed|ion)?|burden|alerts?|onsets?|"
                           r"lead[\s-]*time|clusters?|perform(?:ance)?)\b", q)
