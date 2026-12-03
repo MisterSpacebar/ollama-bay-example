@@ -63,6 +63,29 @@ def _models(question: str) -> tuple[str, ...]:
     return tuple(picked) if picked else _ALLOWED_POLICY_MODELS
 
 
+def _skill_pair(question: str) -> tuple[str, str] | None:
+    """Choose an explicitly named reference/alternative with a paired export."""
+    named = set()
+    if re.search(r"\b(?:do[\s_-]*history|do[\s_-]*only|oxygen[\s_-]*history)\b", question):
+        named.add("do_history")
+    if re.search(r"\b(?:climatology|clim[\s_-]*state|state[\s_-]*baseline)\b", question):
+        named.add("clim_state")
+    if re.search(r"\bmarkov\b", question):
+        named.add("markov")
+    if re.search(r"\benvironmental\b", question):
+        named.add("environmental")
+    if len(named) != 2:
+        return None
+    for reference, alternative in (
+        ("clim_state", "markov"), ("clim_state", "do_history"),
+        ("clim_state", "environmental"), ("markov", "do_history"),
+        ("markov", "environmental"),
+    ):
+        if named == {reference, alternative}:
+            return reference, alternative
+    return None
+
+
 def match_intent(question: str) -> Intent | None:
     """Parse only explicitly scoped, familiar metric requests.
 
@@ -89,7 +112,9 @@ def match_intent(question: str) -> Intent | None:
             and re.search(r"\b(?:brier|forecast[\s-]*skill|climatology|"
                           r"comparison|benchmark|markov)\b", q)
             and re.search(r"\b(?:brier|skill|climatology|compare|comparison|benchmark)\b", q)):
-        return Intent("forecast_skill", horizons)
+        pair = _skill_pair(q)
+        if pair is not None:
+            return Intent("forecast_skill", horizons, models=pair)
     return None
 
 
@@ -210,7 +235,11 @@ def episode_policy(intent: Intent, root: Path | None = None) -> dict:
 
 
 def forecast_skill(intent: Intent, root: Path | None = None) -> dict:
+    """Return exact paired Brier skill for two named models, never arbitrary ones."""
     horizon = intent.horizons[0]
+    reference, alternative = intent.models
+    labels = {"clim_state": "state climatology", "markov": "Markov",
+              "do_history": "DO-history", "environmental": "environmental"}
     try:
         scores = query_research("evaluation_brier_scores", horizon_days=horizon, limit=60, root=root)
         comps = query_research("evaluation_brier_comparisons", horizon_days=horizon, limit=60, root=root)
@@ -222,48 +251,51 @@ def forecast_skill(intent: Intent, root: Path | None = None) -> dict:
             if name in by_model:
                 raise ValueError("Duplicate model/horizon in Brier scores")
             by_model[name] = row
-        for name in ("clim_state", "markov"):
+        for name in (reference, alternative):
             if name not in by_model:
-                raise ValueError(f"Missing required Brier model {name}")
-        c = by_model["clim_state"]
-        m = by_model["markov"]
-        clim, markov = _num(c, "brier", 0, 1), _num(m, "brier", 0, 1)
-        n, events = _num(c, "n", 1), _num(c, "events", 0)
+                raise ValueError(f"Missing requested Brier model {name}")
+        first, second = by_model[reference], by_model[alternative]
+        ref_brier, alt_brier = _num(first, "brier", 0, 1), _num(second, "brier", 0, 1)
+        n, events = _num(first, "n", 1), _num(first, "events", 0)
         if not n.is_integer() or not events.is_integer() or events > n:
             raise ValueError("Invalid Brier sample and event counts")
-        if (_num(m, "n", 1) != n or _num(m, "events", 0) != events):
-            raise ValueError("Reference and Markov scores are not on matched cases")
-        pairs = [r for r in comps["rows"] if r.get("reference") == "clim_state"
-                 and r.get("model") == "markov"]
+        if (_num(second, "n", 1) != n or _num(second, "events", 0) != events):
+            raise ValueError("Reference and alternative are not scored on identical cases")
+        pairs = [r for r in comps["rows"] if r.get("reference") == reference
+                 and r.get("model") == alternative]
         if len(pairs) != 1:
-            raise ValueError("Missing or duplicated paired climatology-to-Markov comparison")
+            raise ValueError("Missing or duplicated paired comparison for requested models")
         pair = pairs[0]
         difference = _num(pair, "brier_reference_minus_model", -1, 1)
         low, high = _num(pair, "lo", -1, 1), _num(pair, "hi", -1, 1)
-        if low > high or not math.isclose(difference, clim - markov, abs_tol=1e-5):
-            raise ValueError("Brier comparison disagrees with model scores")
+        if low > high or not math.isclose(difference, ref_brier - alt_brier, abs_tol=1e-5):
+            raise ValueError("Paired Brier comparison disagrees with model scores")
         includes_zero = low <= 0 <= high
-        interpretation = ("Its paired interval includes zero; a lower Markov point "
-                          "estimate does not establish a reliable improvement over "
-                          "state climatology. Climatology remains a conservative "
-                          "reference, not a statistically proven superior model."
-                          if includes_zero else
-                          "The paired interval excludes zero in this retrospective "
-                          "evaluation, but this is not operational calibration.")
-        text = (
+        if includes_zero:
+            interpretation = (
+                "The paired interval includes zero; the point estimate does not "
+                "establish a reliable improvement. The simpler reference remains "
+                "a conservative benchmark, not a statistically proven superior model.")
+        else:
+            better = alternative if difference > 0 else reference
+            interpretation = (
+                f"The paired interval excludes zero and favors {labels[better]} "
+                "in this retrospective evaluation; this is not operational calibration.")
+        answer = (
             f"{horizon}-day held-out matched Brier scores (lower is better): "
-            f"state climatology {clim:.4f}; Markov {markov:.4f}. "
-            f"Climatology minus Markov: {difference:+.4f} "
-            f"with station-month bootstrap interval [{low:+.4f}, {high:+.4f}] "
+            f"{labels[reference]} {ref_brier:.4f}; "
+            f"{labels[alternative]} {alt_brier:.4f}. "
+            f"{labels[reference]} minus {labels[alternative]}: {difference:+.4f}, "
+            f"station-month bootstrap interval [{low:+.4f}, {high:+.4f}] "
             f"on {int(n)} matched cases ({int(events)} positive forecast windows). "
             + interpretation)
-        sources = [_source(scores), _source(comps)]
-        return _answer(intent, text, [
-            dict(horizon_days=horizon, state_climatology_brier=clim, markov_brier=markov,
-                 brier_climatology_minus_markov=difference, ci=[low, high],
-                 interval_includes_zero=includes_zero, n_matched=int(n),
-                 positive_forecast_windows=int(events))
-        ], sources)
+        return _answer(intent, answer, [{
+            "horizon_days": horizon, "reference": reference, "model": alternative,
+            "reference_brier": ref_brier, "alternative_brier": alt_brier,
+            "brier_reference_minus_model": difference, "ci": [low, high],
+            "interval_includes_zero": includes_zero, "n_matched": int(n),
+            "positive_forecast_windows": int(events),
+        }], [_source(scores), _source(comps)])
     except (ValueError, OSError) as exc:
         return _unavailable(intent, str(exc))
 
