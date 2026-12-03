@@ -98,7 +98,7 @@ def match_intent(question: str) -> Intent | None:
         return None
     # The pooled evaluation has no station-specific model summaries. Never
     # answer a "station X" question with pooled episode-policy statistics.
-    if re.search(r"\b(?:station|node|site)\s+(?:[A-Z0-9_-]+|named|id)\b", q):
+    if re.search(r"\b(?:station|node|site)\s+(?:[a-z0-9_-]+|named|id)\b", q):
         return None
     if "markov" in q and re.search(
             r"\b(?:bootstrap|uncertainty|block[\s-]*schemes?|schemes?)\b", q):
@@ -207,8 +207,8 @@ def episode_policy(intent: Intent, root: Path | None = None) -> dict:
                     if row.get("det_credited_lo") is not None and row.get("det_credited_hi") is not None:
                         low = _num(row, "det_credited_lo", 0, 1)
                         high = _num(row, "det_credited_hi", 0, 1)
-                        if low > detection or high < detection:
-                            raise ValueError("Invalid detection interval bounds")
+                        if low > high:
+                            raise ValueError("Invalid detection interval ordering")
                         record.update(detection_ci=[low, high])
                         phrase += f" Fixed-policy bootstrap interval: [{low*100:.0f}%, {high*100:.0f}%]."
                     if row.get("median_lead") is not None:
