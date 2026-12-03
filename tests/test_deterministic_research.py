@@ -244,6 +244,33 @@ class DeterministicResearchTests(unittest.TestCase):
         self.assertFalse(blocked)
         self.assertEqual(original, negative)
 
+    def test_fallback_operational_claim_blocked_in_actual_chat(self):
+        class Msg:
+            tool_calls = []
+            content = ("These Markov outputs support reliable decision-making "
+                       "in water-quality alert policies.")
+        class Response:
+            message = Msg()
+        async def fake_chat(*args, **kwargs):
+            return Response()
+        with patch.object(main.client, "chat", side_effect=fake_chat) as mock:
+            response = self.client.post("/api/chat", json={
+                "research_only": True, "question": "Describe the Markov method"
+            })
+        self.assertEqual(mock.call_count, 1)
+        self.assertIn('"status": "blocked"', response.text)
+        self.assertIn("cannot substantiate", response.text)
+        self.assertNotIn("support reliable decision-making", response.text)
+
+    def test_missing_episode_export_chat_never_substitutes_llm_guess(self):
+        with patch.object(main.client, "chat", side_effect=AssertionError("No Ollama")):
+            response = self.client.post("/api/chat", json={
+                "research_only": True, "question": "1-day DO-history detection and burden at 5:1"
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('"status": "unavailable"', response.text)
+        self.assertIn("could not verify", response.text)
+
     def test_verified_answer_endpoint_does_not_guess_unmatched(self):
         self.make_episodes()
         response = self.client.post("/api/research/answer", json={
