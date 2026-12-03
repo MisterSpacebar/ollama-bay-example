@@ -40,16 +40,12 @@ def _normalise(question: str) -> str:
 
 
 def _horizons(question: str) -> tuple[int, ...]:
-    values = [
-        int(m.group(1))
-        for m in re.finditer(r"(?<![\w])([137])\s*(?:-|\s*)\s*days?\b|(?<![\w])([137])d\b",
-                             question)
-        for _ in (0,)
-        if m.group(1) is not None
-    ]
-    values += [int(m.group(2)) for m in re.finditer(
-        r"(?<![\w])([137])\s*(?:-|\s*)\s*days?\b|(?<![\w])([137])d\b", question)
-        if m.group(2) is not None]
+    values = set()
+    for match in re.finditer(r"\b([137])\s*(?:-|\s*)\s*days?\b|\b([137])d\b", question):
+        values.add(int(match.group(1) or match.group(2)))
+    # Allow familiar paired shorthand: "1- and 3-day" and "1- vs 3-day".
+    for match in re.finditer(r"\b([137])\s*-\s*(?=(?:and|or|vs)\b)", question):
+        values.add(int(match.group(1)))
     return tuple(value for value in _HORIZONS if value in values)
 
 
@@ -77,11 +73,14 @@ def match_intent(question: str) -> Intent | None:
     horizons, ratios = _horizons(q), _ratios(q)
     if not q:
         return None
+    # The pooled evaluation has no station-specific model summaries. Never
+    # answer a "station X" question with pooled episode-policy statistics.
+    if re.search(r"\b(?:station|node|site)\s+(?:[A-Z0-9_-]+|named|id)\b", q):
+        return None
     if "markov" in q and re.search(
             r"\b(?:bootstrap|uncertainty|block[\s-]*schemes?|schemes?)\b", q):
         return Intent("markov_uncertainty")
     if (horizons and ratios
-            and all(h in (1, 3) for h in horizons)
             and re.search(r"\b(?:detection|detect(?:ed|ion)?|burden|alerts?|onsets?|"
                           r"warning|polic(?:y|ies)|lead[\s-]*time|clusters?|perform(?:ance)?)\b", q)
             and not re.search(r"\b(?:risk[\s-]*ranked|curve|theoretical|brier|auc)\b", q)):
