@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -21,7 +22,8 @@ from backend.modeling import run_data_model
 from backend.charts import make_chart, prepare_native_chart_data
 from backend.fcm_safe import safe_fcm as fit_fcm
 from backend.trustworthy_bay import hypoxia_audit
-from backend.research import query_research, research_catalog
+from backend.research import ARTIFACTS, query_research, research_catalog
+from backend.research_prompt import RESEARCH_SYSTEM_PROMPT
 
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
 MODEL = os.getenv("OLLAMA_MODEL", "granite4.1:8b")
@@ -36,6 +38,12 @@ OLLAMA_CHAT_OPTIONS = {
     "num_ctx": OLLAMA_NUM_CTX,
     "num_predict": OLLAMA_NUM_PREDICT,
     "temperature": OLLAMA_TEMPERATURE,
+}
+# Smaller context and answer budgets for read-only research chat. Override via env.
+RESEARCH_CHAT_OPTIONS = {
+    **OLLAMA_CHAT_OPTIONS,
+    "num_ctx": int(os.getenv("OLLAMA_RESEARCH_NUM_CTX", "8192")),
+    "num_predict": int(os.getenv("OLLAMA_RESEARCH_NUM_PREDICT", "1024")),
 }
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 SAMPLE_ROWS = 20
@@ -159,6 +167,7 @@ def load_group_dataframe(target: Path) -> pd.DataFrame:
 # --- pandas tool-calling: lets the model run real code for exact answers ---
 TOOL_TIMEOUT_SECONDS = 5
 MAX_TOOL_ROUNDS = 6
+RESEARCH_MAX_TOOL_ROUNDS = max(1, int(os.getenv("OLLAMA_RESEARCH_TOOL_ROUNDS", "4")))
 # Seconds of silence before /api/chat sends an SSE keep-alive comment while the model is busy.
 CHAT_HEARTBEAT_SECONDS = float(os.getenv("CHAT_HEARTBEAT_SECONDS", "10"))
 _pandas_executor = ThreadPoolExecutor(max_workers=2)
@@ -964,26 +973,31 @@ RESEARCH_TOOL = {
         "description": (
             "Read independently computed research results from the configured upstream "
             "trustworthy_outputs directory; NEVER treat these as live readings. "
-            "Available artifacts: gam_scores (paired validation), gam_effects "
-            "(conditional noncausal smooths), episode_summary, episode_runs, "
-            "transitions, markov_summary, warning_scores, warning_hindcasts "
-            "(monthly out-of-sample 1/3/7-day severe-onset risks), warning_snapshot "
-            "(latest historical records, NOT current conditions). Use the actual "
-            "file evidence and cite artifact/filters; missing rows are not zeros. "
-            "Do not confuse a hindcast future label with an issue-day predictor."
+            "Artifacts include historical GAM, episodes, Markov and hindcasts, plus "
+            "evaluation_climatology, evaluation_brier_scores, "
+            "evaluation_brier_comparisons, evaluation_policy_scores, "
+            "evaluation_policy_comparisons, evaluation_policy_decisions, "
+            "evaluation_onset_accounting, evaluation_episode_detection, "
+            "evaluation_warning_clusters, evaluation_episode_summary, "
+            "evaluation_episode_comparisons and evaluation_detection_burden. "
+            "Use exact filters and cite artifact/filters; no live or causal claims. "
+            "A retrospective future label is never an issue-date input."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "artifact": {"type": "string", "enum": [
-                    "gam_scores", "gam_effects", "episode_summary", "episode_runs",
-                    "transitions", "markov_summary", "warning_scores",
-                    "warning_hindcasts", "warning_snapshot"]},
+                "artifact": {"type": "string", "enum": list(ARTIFACTS)},
                 "station": {"type": "string"},
                 "threshold_mg_l": {"type": "number"},
                 "horizon_days": {"type": "integer"},
                 "model": {"type": "string"},
                 "issue_date": {"type": "string", "description": "YYYY-MM-DD"},
+                "metric": {"type": "string", "description": "Exact metric label, when artifact supports it"},
+                "block_scheme": {"type": "string", "description": "Markov bootstrap scheme"},
+                "cost_ratio": {"type": "integer", "enum": [2, 5, 10]},
+                "policy": {"type": "string", "description": "Exact warning policy identifier"},
+                "reference": {"type": "string", "description": "Comparison reference model"},
+                "series": {"type": "string", "description": "Descriptive burden-curve series"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 60},
             },
             "required": ["artifact"],
@@ -997,9 +1011,21 @@ def execute_research_tool(kwargs: dict) -> tuple[str, dict | None]:
         result = query_research(**kwargs)
         display = {"rows": result["rows"], "total_rows": result["n_matching"],
                    "truncated": result["truncated"]} if result["rows"] else None
+        # Preserve every row in a compact result when it fits (e.g. all 15
+        # Markov uncertainty rows). Otherwise explicitly disclose context
+        # truncation and tell the model to narrow the query.
         compact = {key: value for key, value in result.items() if key != "rows"}
-        compact["rows"] = result["rows"][:12]
-        return json.dumps(compact, default=str)[:14000], display
+        rows = result["rows"]
+        for keep in range(len(rows), -1, -1):
+            compact["rows"] = rows[:keep]
+            compact["tool_rows_in_context"] = keep
+            compact["model_context_truncated"] = keep < len(rows)
+            if keep < len(rows):
+                compact["tool_note"] = "Some returned rows omitted from model context; narrow filters."
+            encoded = json.dumps(compact, default=str)
+            if len(encoded) <= 14000:
+                return encoded, display
+        return "Error: research result metadata exceeds context budget", None
     except (ValueError, TypeError, OSError) as exc:
         return f"Error querying research output: {exc}", None
 
@@ -1031,6 +1057,9 @@ async def chat(req: ChatRequest):
         fcm_summaries = {"data": dataset_fcm.get(req.dataset_id)}
     else:
         raise HTTPException(400, "Provide dataset_id or dataset_group_id")
+
+    chat_options = RESEARCH_CHAT_OPTIONS if req.research_only else OLLAMA_CHAT_OPTIONS
+    max_tool_rounds = RESEARCH_MAX_TOOL_ROUNDS if req.research_only else MAX_TOOL_ROUNDS
 
     messages: list[dict] = [
         {
@@ -1102,8 +1131,8 @@ async def chat(req: ChatRequest):
                 "`run_data_model` wraps a handful of built-in statistical models: imputing "
                 "missing values, trend/forecast, anomaly/outlier detection, correlation, "
                 "group summaries, a simple prediction model (train_predict), and a Fuzzy "
-                "Cognitive Map (fcm) that learns a causal graph and can simulate what-if "
-                "scenarios. Each dataset below already comes with a precomputed 'causal "
+                "Cognitive Map (fcm) that estimates exploratory lagged associations and can simulate what-if "
+                "scenarios. Each dataset below already comes with precomputed lagged "
                 "associations (FCM) from regularly sampled single stations, so for "
                 "'what drives X'-type questions it's usually quickest to just read that "
                 "instead of re-running the fcm tool -- save the live fcm call for a "
@@ -1191,20 +1220,37 @@ async def chat(req: ChatRequest):
         {"role": "user", "content": req.question},
     ]
 
+    # Research-only mode does not need the long multi-dataset pandas/chart/FCM prompt.
+    if req.research_only:
+        available = [entry["artifact"] for entry in research_catalog()["available"]]
+        messages[0]["content"] = (
+            RESEARCH_SYSTEM_PROMPT + "\nAvailable local research artifacts: "
+            + json.dumps(available)
+        )
+
     stream_events: list[dict] = []
 
     async def pipeline(emit) -> str:
         """Run the tool loop, emitting status/tool events as they happen; return the final text."""
         response = None
         any_tool_succeeded = False
-        for round_no in range(1, MAX_TOOL_ROUNDS + 1):
-            await emit({"status": f"Asking the model (round {round_no} of up to {MAX_TOOL_ROUNDS})"})
+        for round_no in range(1, max_tool_rounds + 1):
+            await emit({"status": f"Asking the model (round {round_no} of up to {max_tool_rounds})"})
+            round_started = time.perf_counter()
             response = await client.chat(
                 model=MODEL,
                 messages=messages,
                 tools=([RESEARCH_TOOL] if req.research_only else [PANDAS_TOOL, MODEL_TOOL, CHART_TOOL, MAP_TOOL] + ([RESEARCH_TOOL] if research_catalog()["enabled"] else [])),
-                options=OLLAMA_CHAT_OPTIONS,
+                options=chat_options,
             )
+            model_timing = {"phase": "model", "round": round_no,
+                            "wall_ms": round((time.perf_counter() - round_started) * 1000)}
+            for key in ("prompt_eval_count", "eval_count", "load_duration",
+                        "prompt_eval_duration", "eval_duration"):
+                value = getattr(response, key, None)
+                if value is not None:
+                    model_timing[key] = int(value)
+            await emit({"timing": model_timing})
             tool_calls = response.message.tool_calls
             if not tool_calls:
                 break
@@ -1212,6 +1258,7 @@ async def chat(req: ChatRequest):
             for call in tool_calls:
                 name = call.function.name
                 await emit({"status": f"Running {name}"})
+                tool_started = time.perf_counter()
                 if name == "query_research_output":
                     output, display = execute_research_tool(dict(call.function.arguments))
                 elif name == "run_data_model":
@@ -1223,6 +1270,8 @@ async def chat(req: ChatRequest):
                 else:
                     code = call.function.arguments.get("code", "")
                     output, display = await run_pandas_tool(dfs, code)
+                await emit({"timing": {"phase": "tool", "name": name,
+                                       "wall_ms": round((time.perf_counter() - tool_started) * 1000)}})
                 if not output.startswith("Error"):
                     any_tool_succeeded = True
                 events = [{"tool": f"ran {name} -> {output[:200]}"}]
@@ -1265,7 +1314,7 @@ async def chat(req: ChatRequest):
                 )
             messages.append({"role": "user", "content": wrap_up_instruction})
             await emit({"status": "Writing the final answer"})
-            response = await client.chat(model=MODEL, messages=messages, options=OLLAMA_CHAT_OPTIONS)
+            response = await client.chat(model=MODEL, messages=messages, options=chat_options)
 
         final_text = response.message.content or ""
 
@@ -1291,7 +1340,7 @@ async def chat(req: ChatRequest):
                 }
             )
             await emit({"status": "Checking the answer against failed tool calls"})
-            response = await client.chat(model=MODEL, messages=messages, options=OLLAMA_CHAT_OPTIONS)
+            response = await client.chat(model=MODEL, messages=messages, options=chat_options)
             final_text = response.message.content or final_text
 
         if not final_text.strip():
@@ -1361,6 +1410,12 @@ class ResearchQueryRequest(BaseModel):
     horizon_days: int | None = None
     model: str | None = None
     issue_date: str | None = None
+    metric: str | None = None
+    block_scheme: str | None = None
+    cost_ratio: int | None = None
+    policy: str | None = None
+    reference: str | None = None
+    series: str | None = None
     limit: int = 20
 
 

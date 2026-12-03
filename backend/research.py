@@ -7,7 +7,9 @@ multinode-bay-imputation/trustworthy and are retrospective research artifacts.
 from __future__ import annotations
 
 import hashlib
+import io
 import os
+from functools import lru_cache
 from pathlib import Path
 
 import pandas as pd
@@ -62,10 +64,84 @@ ARTIFACTS = {
         ("node", "issue_date", "current_state", "status"),
         "Latest historical file observation per station, NOT a present-day/live forecast.",
     ),
+    # Phase 4: read-only, chronologically evaluated warning policies and episode analysis.
+    "evaluation_climatology": (
+        "warning_evaluation/heldout_climatology.csv",
+        ("node", "issue_date", "horizon_days", "label", "clim_state", "clim_uncond"),
+        "Held-out state and unconditional event-rate references; matched historical cases.",
+    ),
+    "evaluation_brier_scores": (
+        "warning_evaluation/brier_scores.csv",
+        ("horizon_days", "model", "n", "events", "brier"),
+        "Held-out Brier/AUC per forecast model or climatology reference; compare matched horizons.",
+    ),
+    "evaluation_brier_comparisons": (
+        "warning_evaluation/brier_comparisons.csv",
+        ("horizon_days", "reference", "model", "brier_reference_minus_model", "lo", "hi"),
+        "Paired Brier differences with station-month clustered bootstrap intervals.",
+    ),
+    "evaluation_policy_scores": (
+        "warning_evaluation/policy_scores.csv",
+        ("horizon_days", "cost_ratio", "policy", "n_issue_days",
+         "alerts_per_100", "cost_per_100"),
+        "Chronologically selected alert policies on policy-evaluable hindcast issue-days.",
+    ),
+    "evaluation_policy_comparisons": (
+        "warning_evaluation/policy_comparisons.csv",
+        ("horizon_days", "cost_ratio", "baseline_policy", "compared_policy",
+         "cost_saved_per_100", "lo", "hi"),
+        "Paired retrospective warning-cost differences, not a live intervention estimate.",
+    ),
+    "evaluation_policy_decisions": (
+        "warning_evaluation/policy_decisions.csv",
+        ("node", "issue_date", "horizon_days", "model", "cost_ratio",
+         "probability", "chronological_available", "chronological_alert"),
+        "Historical per-case policy decisions; future labels are retrospective outcomes.",
+    ),
+    "evaluation_prior_sensitivity": (
+        "warning_evaluation/prior_sensitivity.csv",
+        ("component", "prior", "horizon_days", "brier", "comparison",
+         "difference", "lo", "hi"),
+        "Historical prior-strength sensitivity (0/5/10/20/50/100); not post-hoc model tuning.",
+    ),
+    "evaluation_onset_accounting": (
+        "warning_evaluation/onset_accounting.csv",
+        ("horizon_days", "node", "onset", "reason"),
+        "All qualifying observed onsets, including reasons for policy-evaluation exclusion.",
+    ),
+    "evaluation_episode_detection": (
+        "warning_evaluation/episode_detection.csv",
+        ("node", "onset", "horizon_days", "cost_ratio", "model",
+         "evaluable", "credited"),
+        "Distinct observed onset detection, lead time and one-to-one warning credit.",
+    ),
+    "evaluation_warning_clusters": (
+        "warning_evaluation/warning_clusters.csv",
+        ("node", "start", "end", "horizon_days", "cost_ratio", "model",
+         "n_days", "hit"),
+        "Historical consecutive alert-day clusters and their episode matching.",
+    ),
+    "evaluation_episode_summary": (
+        "warning_evaluation/episode_policy_summary.csv",
+        ("horizon_days", "cost_ratio", "model", "evaluable_onsets",
+         "det_credited", "alerts100", "clusters100", "median_lead"),
+        "Episode-level detection and burden; alert days per 100 policy-evaluable issue-days.",
+    ),
+    "evaluation_episode_comparisons": (
+        "warning_evaluation/episode_policy_comparisons.csv",
+        ("horizon_days", "cost_ratio", "metric", "do_history_minus_clim_state",
+         "lo", "hi"),
+        "Paired DO-history versus climatology episode-policy comparisons.",
+    ),
+    "evaluation_detection_burden": (
+        "warning_evaluation/detection_burden.csv",
+        ("horizon_days", "series", "n_issue_days", "alerts_per_100", "detection"),
+        "Descriptive in-sample risk ranking versus alert burden; NOT a deployable threshold policy.",
+    ),
 }
 MAX_BYTES = 32 * 1024 * 1024
 MAX_RESULT_ROWS = 60
-DATE_COLUMNS = ("date", "start_date_local", "issue_date")
+DATE_COLUMNS = ("date", "start_date_local", "issue_date", "onset", "start")
 HORIZONS = (1, 3, 7)
 WARNING_MODELS = ("markov", "do_history", "environmental")
 
@@ -156,6 +232,27 @@ def _validate(frame: pd.DataFrame, kind: str) -> pd.DataFrame:
     return frame
 
 
+@lru_cache(maxsize=12)
+def _read_validated_table(filename: str, artifact: str, size: int, mtime_ns: int):
+    """Cache immutable parsed tables keyed by local path and file stat signature.
+
+    A checksum and strict schema/provenance validation run once per file version.
+    Updated/replaced exports are reloaded on their next query (size or mtime change).
+    The cache stores only the allowlisted CSV exports, never user-supplied paths.
+    """
+    path = Path(filename)
+    data = path.read_bytes()
+    stat = path.stat()
+    if len(data) != size or stat.st_mtime_ns != mtime_ns:
+        raise ValueError("Research output changed while being read; retry the query")
+    try:
+        frame = pd.read_csv(io.BytesIO(data), low_memory=False)
+    except (OSError, pd.errors.ParserError, UnicodeError) as exc:
+        raise ValueError(f"Cannot parse research output {artifact!r}: {exc}") from exc
+    digest = hashlib.sha256(data).hexdigest()
+    return _validate(frame, artifact), digest
+
+
 def query_research(
     artifact: str,
     station: str | None = None,
@@ -163,6 +260,12 @@ def query_research(
     horizon_days: int | None = None,
     model: str | None = None,
     issue_date: str | None = None,
+    metric: str | None = None,
+    block_scheme: str | None = None,
+    cost_ratio: int | None = None,
+    policy: str | None = None,
+    reference: str | None = None,
+    series: str | None = None,
     limit: int = 20,
     root: Path | None = None,
 ) -> dict:
@@ -181,12 +284,8 @@ def query_research(
         raise ValueError(f"Research output {artifact!r} is missing: {ARTIFACTS[artifact][0]}")
     if path.stat().st_size > MAX_BYTES:
         raise ValueError(f"Research output {artifact!r} is too large for interactive exploration")
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    try:
-        frame = pd.read_csv(path, low_memory=False)
-    except (OSError, pd.errors.ParserError, UnicodeError) as exc:
-        raise ValueError(f"Cannot parse research output {artifact!r}: {exc}") from exc
-    frame = _validate(frame, artifact)
+    stat = path.stat()
+    frame, digest = _read_validated_table(str(path), artifact, stat.st_size, stat.st_mtime_ns)
 
     filters = {}
     for key, wanted, column in (
@@ -195,6 +294,12 @@ def query_research(
         ("horizon_days", horizon_days, "horizon_days"),
         ("model", model, "model"),
         ("issue_date", issue_date, "issue_date"),
+        ("metric", metric, "metric"),
+        ("block_scheme", block_scheme, "block_scheme"),
+        ("cost_ratio", cost_ratio, "cost_ratio"),
+        ("policy", policy, "policy"),
+        ("reference", reference, "reference"),
+        ("series", series, "series"),
     ):
         if wanted is None:
             continue
@@ -209,6 +314,10 @@ def query_research(
             if wanted not in HORIZONS:
                 raise ValueError("Horizon must be 1, 3 or 7 days")
             mask = frame[column].eq(wanted)
+        elif key == "cost_ratio":
+            if isinstance(wanted, bool) or wanted not in (2, 5, 10):
+                raise ValueError("Cost ratio must be 2, 5 or 10")
+            mask = pd.to_numeric(frame[column], errors="coerce").eq(wanted)
         elif key == "issue_date":
             try:
                 wanted = pd.Timestamp(wanted)
@@ -246,12 +355,17 @@ def query_research(
         "validation": "schema_and_provenance_checked; upstream_input_hashes_not_verified_here",
         "forecast_type": (
             "retrospective_out_of_sample_hindcast"
-            if artifact == "warning_hindcasts" else "historical_research_output"
+            if artifact == "warning_hindcasts" else
+            "retrospective_policy_evaluation"
+            if artifact.startswith("evaluation_") else "historical_research_output"
         ),
         "interpretation": (
             "Research-only, not live or automatically updated. Missing/unevaluated cases "
             "are not negative events. GAM smooths are observational associations. "
             "Brier and skill metrics require paired sample sizes and calibration review. "
-            "Station results must not be averaged as a bay-wide forecast."
+            "Station results must not be averaged as a bay-wide forecast. "
+            "Policy alert burden is per 100 policy-evaluable hindcast issue-days. "
+            "The ranked detection-burden curve is descriptive, not a deployable threshold. "
+            "Cluster intervals hold the chronological threshold policies fixed."
         ),
     }
