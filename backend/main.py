@@ -1063,10 +1063,10 @@ async def chat(req: ChatRequest):
                      + " (" + resolved["status"] + ")"},
                 )
                 for event in events:
-                    yield f"data: {json.dumps(event)}\\n\\n"
+                    yield f"data: {json.dumps(event)}\n\n"
                 for i in range(0, len(resolved["answer"]), 1000):
-                    yield f"data: {json.dumps({'token': resolved['answer'][i:i+1000]})}\\n\\n"
-                yield "data: [DONE]\\n\\n"
+                    yield f"data: {json.dumps({'token': resolved['answer'][i:i+1000]})}\n\n"
+                yield "data: [DONE]\n\n"
             return StreamingResponse(verified_stream(), media_type="text/event-stream")
         dfs = {}
         fcm_summaries = {}
