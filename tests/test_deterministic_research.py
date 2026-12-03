@@ -117,6 +117,10 @@ class DeterministicResearchTests(unittest.TestCase):
         # Explicit 7-day policy asks for an unsupported policy horizon.
         seven = resolve_question("7-day DO-history detection and burden at 5:1")
         self.assertEqual(seven["status"], "unavailable")
+        self.assertEqual(
+            resolve_question("What is the 7-day DO-history warning policy at 5:1?")["status"],
+            "unavailable"
+        )
         path = self.root / "warning_evaluation" / "episode_policy_summary.csv"
         df = pd.read_csv(path)
         pd.concat([df, df.iloc[[0]]]).to_csv(path, index=False)
