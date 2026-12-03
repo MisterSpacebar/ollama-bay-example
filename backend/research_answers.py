@@ -105,8 +105,10 @@ def match_intent(question: str) -> Intent | None:
         return Intent("markov_uncertainty")
     if (horizons and ratios
             and re.search(r"\b(?:detection|detect(?:ed|ion)?|burden|alerts?|onsets?|"
-                          r"warning|polic(?:y|ies)|lead[\s-]*time|clusters?|perform(?:ance)?)\b", q)
-            and not re.search(r"\b(?:risk[\s-]*ranked|curve|theoretical|brier|auc)\b", q)):
+                          r"lead[\s-]*time|clusters?|perform(?:ance)?)\b", q)
+            and not re.search(r"\b(?:risk[\s-]*ranked|curve|theoretical|brier|auc|"
+                              r"cost[\s-]*per|cost[\s-]*saved|calibration|"
+                              r"probability|threshold)\b", q)):
         return Intent("episode_policy", horizons, ratios, _models(q))
     if (horizons and len(horizons) == 1 and not ratios
             and re.search(r"\b(?:brier|forecast[\s-]*skill|climatology|"
@@ -211,6 +213,18 @@ def episode_policy(intent: Intent, root: Path | None = None) -> dict:
                             raise ValueError("Invalid detection interval ordering")
                         record.update(detection_ci=[low, high])
                         phrase += f" Fixed-policy bootstrap interval: [{low*100:.0f}%, {high*100:.0f}%]."
+                    if row.get("clusters100") is not None:
+                        clusters = _num(row, "clusters100", 0)
+                        record["warning_clusters_per_100"] = clusters
+                        phrase += f" {clusters:.2f} warning clusters per 100 policy-evaluable issue-days."
+                    if row.get("false_frac") is not None:
+                        try:
+                            false_frac = _num(row, "false_frac", 0, 1)
+                        except ValueError:
+                            false_frac = None  # no clusters means the fraction is undefined
+                        if false_frac is not None:
+                            record["false_cluster_fraction"] = false_frac
+                            phrase += f" {false_frac*100:.1f}% of clusters unmatched."
                     if row.get("median_lead") is not None:
                         try:
                             lead = _num(row, "median_lead", 0)
