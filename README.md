@@ -311,3 +311,87 @@ against the upstream exports with
 
 The original scientific pipelines and all large datasets remain upstream;
 `BAY_RESEARCH_OUTPUT_DIR` continues to point to their **generated results**.
+
+
+## Deterministic scientific answers (research-only fast path)
+
+On CPU-only installations, model inference can dominate response time. Research
+chat now answers a narrow, high-confidence subset of historical questions by
+**looking up the correct upstream aggregate and rendering its exact fields in
+Python**, without invoking Ollama at all.
+
+Supported fast paths (no hardcoded scientific values):
+
+- **Episode-level warning-policy performance:** request a 1- or 3-day horizon,
+  an explicit 2:1, 5:1 or 10:1 cost ratio, and DO-history or state climatology.
+  Uses only `evaluation_episode_summary` for *distinct-onset detection*,
+  `det_credited`, `alerts100`, policy-evaluable issue days, and optional lead
+  time / fixed-threshold cluster-bootstrap intervals. It **never** substitutes
+  `evaluation_detection_burden` (descriptive ranking) or individual
+  `evaluation_episode_detection` rows for the pooled policy summary.
+- **Paired Brier comparison:** request one horizon (1/3/7 days) and explicitly
+  identify both models, e.g. *7-day Markov versus state climatology* or
+  *1-day DO-history versus state climatology*. Reads
+  `evaluation_brier_scores` plus `evaluation_brier_comparisons`, verifies
+  matched-case counts and the sign of the paired difference, and reports the
+  source interval without asserting operational superiority.
+- **Markov block-bootstrap uncertainty:** request Markov bootstrap schemes
+  or uncertainty. Reads all available `markov_summary` metrics and scheme
+  intervals, rather than the first arbitrary 12 rows, and makes no live
+  alert-policy inference.
+
+Ask from **Research outputs → Ask about the research**, or through the
+existing `/api/chat` with `research_only=true`. A programmatic,
+zero-Ollama endpoint is also available:
+
+```powershell
+Invoke-RestMethod -Uri http://127.0.0.1:8000/api/research/answer `
+  -Method Post -ContentType "application/json" `
+  -Body '{"question":"3-day DO-history detection and alert burden at 5:1"}'
+```
+
+The result includes `mode`, `status`, `answer`, typed `facts` and the
+exact artifact name, filter values, row count and full SHA-256 for each source.
+A missing, duplicated, or inconsistent result returns **unavailable**; it is
+not silently replaced by a guessed model answer. An unsupported or ambiguous
+question returns `mode=agent_required` from this endpoint. The ordinary
+research-only chat falls back to Ollama for such questions.
+
+In SSE chat responses, `grounding.route=deterministic` distinguishes
+source-rendered answers from `grounding.route=ollama`, whose synthesized
+numeric/interpretive claims are **not independently verified**. A limited
+safety guard blocks some obvious unsupported operational-deployment claims
+in the fallback model prose. It is *not* a general numerical fact-checker
+or proof against hallucinations. Direct answers are verified **against the
+configured output CSV bytes**, not freshly recalculated from raw observations.
+Continue using `validate_research_outputs.py` to audit upstream lineage.
+
+Example historically expected answers (from the previously validated local
+export; **not coded into the app**): 1-day DO-history at 5:1 ≈54% distinct
+onset detection, ≈15 alert issue-days per 100; 3-day at 5:1 ≈79% detection
+and ≈35 alert issue-days per 100. The denominator is always **policy-evaluable
+hindcast issue-days**, not all station-days, and the 3-day ≈15 warning
+*clusters* per 100 must not be substituted for alert *days*.
+
+The fast path is deliberately strict. Asking for a station-specific pooled
+policy statistic, an unspecified cost ratio, unsupported model pairing, or
+a conceptual research question does not trigger an unsupported shortcut.
+Any 7-day cost-sensitive policy request returns unavailable (only 1/3-day
+policies were evaluated), not an invented number.
+
+### Regressions and practical performance
+
+```powershell
+python -m unittest discover -s tests -v
+python -m py_compile backend/*.py streamlit_app.py
+python -m scripts.benchmark_research_agent --api-url http://127.0.0.1:8000 --repeat 2
+```
+
+The first three benchmark questions now exercise the **direct, source-grounded
+route** and should show zero LLM rounds when the matching outputs exist.
+This avoids CPU inference for those queries; it does **not** speed up
+open-ended Ollama generation. Synthetic CI checks routing, the two previously
+failed episode-policy questions, source hashes, missing/duplicate rows,
+Markov schemes, Brier comparison signs, SSE grounding, and fallback safety.
+Real-data validation and human review of complex narrative answers remain
+separate.
