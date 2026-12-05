@@ -24,6 +24,8 @@ from backend.fcm_safe import safe_fcm as fit_fcm
 from backend.trustworthy_bay import hypoxia_audit
 from backend.research import ARTIFACTS, query_research, research_catalog
 from backend.research_prompt import RESEARCH_SYSTEM_PROMPT
+from backend.research_answers import resolve_question
+from backend.research_guardrails import guard_research_prose
 
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
 MODEL = os.getenv("OLLAMA_MODEL", "granite4.1:8b")
@@ -1042,6 +1044,30 @@ async def chat(req: ChatRequest):
     if req.research_only:
         if not research_catalog()["enabled"]:
             raise HTTPException(400, "Research outputs not configured")
+        # High-confidence scientific questions bypass CPU-heavy LLM tool planning
+        # and return only measured fields from the correct allowlisted export.
+        started = time.perf_counter()
+        resolved = resolve_question(req.question)
+        if resolved is not None:
+            elapsed_ms = round((time.perf_counter() - started) * 1000)
+            async def verified_stream():
+                events = (
+                    {"status": "Reading exact historical research metrics"},
+                    {"grounding": {
+                        "route": "deterministic", "status": resolved["status"],
+                        "level": resolved["grounding"], "sources": resolved["sources"],
+                        "facts": resolved["facts"],
+                    }},
+                    {"timing": {"phase": "verified_lookup", "wall_ms": elapsed_ms}},
+                    {"tool": "verified_research_lookup: " + resolved["intent"]
+                     + " (" + resolved["status"] + ")"},
+                )
+                for event in events:
+                    yield f"data: {json.dumps(event)}\n\n"
+                for i in range(0, len(resolved["answer"]), 1000):
+                    yield f"data: {json.dumps({'token': resolved['answer'][i:i+1000]})}\n\n"
+                yield "data: [DONE]\n\n"
+            return StreamingResponse(verified_stream(), media_type="text/event-stream")
         dfs = {}
         fcm_summaries = {}
     elif req.dataset_group_id:
@@ -1343,6 +1369,17 @@ async def chat(req: ChatRequest):
             response = await client.chat(model=MODEL, messages=messages, options=chat_options)
             final_text = response.message.content or final_text
 
+        if req.research_only:
+            final_text, blocked = guard_research_prose(final_text)
+            await emit({"grounding": {
+                "route": "ollama", "status": "blocked" if blocked else "unverified_synthesis",
+                "level": "not_deterministically_verified",
+                "note": ("Unsupported operational conclusion blocked"
+                         if blocked else
+                         "Model-generated synthesis is not independently fact-checked; "
+                         "verify numerical claims against the tool artifacts."),
+            }})
+
         if not final_text.strip():
             # Some small models can return a genuinely empty completion here (rare, but seen in
             # practice) -- don't silently hand the user nothing after real tool work happened.
@@ -1396,6 +1433,24 @@ async def chat(req: ChatRequest):
                 task.cancel()
 
     return StreamingResponse(stream(), media_type="text/event-stream")
+
+
+class ResearchAnswerRequest(BaseModel):
+    question: str
+
+
+@app.post("/api/research/answer")
+async def research_verified_answer(req: ResearchAnswerRequest):
+    """No Ollama call: return exact historical facts or an explicit unsupported intent."""
+    if not research_catalog()["enabled"]:
+        raise HTTPException(400, "Research outputs not configured")
+    result = resolve_question(req.question)
+    if result is None:
+        return {"mode": "agent_required", "status": "not_handled",
+                "grounding": "not_verified", "answer": None, "facts": [], "sources": [],
+                "reason": "No high-confidence deterministic query matched; "
+                          "use research-only chat for exploratory interpretation."}
+    return result
 
 
 @app.get("/api/research/catalog")

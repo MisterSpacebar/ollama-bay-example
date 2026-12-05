@@ -157,18 +157,19 @@ def render_research_panel(api_base: str) -> None:
             st.dataframe(pd.DataFrame(missing), use_container_width=True)
 
     st.divider()
-    st.subheader("Ask Ollama about the research")
+    st.subheader("Ask about the research")
     st.caption(
-        "This sends a research-only request, even with no sensor CSV loaded. "
-        "A tool invocation is required to ground specific numerical claims."
+        "Clearly scoped episode-policy, paired Brier and Markov uncertainty questions "
+        "are answered directly from verified exports without Ollama. Exploratory "
+        "requests use the local model; its prose is not independently fact-checked."
     )
     with st.form("research_only_question"):
         question = st.text_area(
             "Research question",
-            placeholder="Compare held-out 3-day Markov and DO-history warning scores.",
+            placeholder="What is 3-day DO-history onset detection and alert burden at 5:1?",
             key="research_only_prompt",
         )
-        submitted = st.form_submit_button("Ask research model")
+        submitted = st.form_submit_button("Ask research")
     if submitted:
         if not question.strip():
             st.warning("Enter a question first.")
@@ -176,6 +177,7 @@ def render_research_panel(api_base: str) -> None:
             answer = ""
             tools = []
             timings = []
+            grounding = None
             error = None
             status_box = st.empty()
             try:
@@ -202,6 +204,8 @@ def render_research_panel(api_base: str) -> None:
                             tools.append(str(event["tool"]))
                         if "timing" in event:
                             timings.append(event["timing"])
+                        if "grounding" in event:
+                            grounding = event["grounding"]
                         if "error" in event:
                             error = str(event["error"])
             except (requests.RequestException, ValueError, json.JSONDecodeError) as exc:
@@ -209,7 +213,8 @@ def render_research_panel(api_base: str) -> None:
             status_box.empty()
             st.session_state.research_chat_result = {
                 "question": question.strip(), "answer": answer,
-                "tools": tools, "timings": timings, "error": error,
+                "tools": tools, "timings": timings, "grounding": grounding,
+                "error": error,
             }
 
     chat = st.session_state.get("research_chat_result")
@@ -217,16 +222,33 @@ def render_research_panel(api_base: str) -> None:
         st.markdown(chat.get("answer") or "(No text response was returned.)")
         if chat.get("error"):
             st.error(chat["error"])
+        grounding = chat.get("grounding") or {}
+        if grounding.get("route") == "deterministic":
+            if grounding.get("level") == "verified_from_export":
+                st.caption("Verified direct export lookup (no Ollama call). "
+                           "Numerical fields are from the recorded CSV artifacts.")
+            else:
+                st.warning("The requested historical result was incomplete or unavailable. "
+                           "Missing output is not zero risk.")
+            if grounding.get("sources"):
+                with st.expander("Verified source files and filters", expanded=False):
+                    st.dataframe(pd.DataFrame(grounding["sources"]),
+                                 use_container_width=True)
+        elif grounding.get("route") == "ollama":
+            st.caption("Ollama synthesis: numeric and interpretive assertions are not "
+                       "independently verified. Consult the research tool results.")
+            if grounding.get("status") == "blocked":
+                st.warning("An unsupported operational-readiness conclusion was withheld.")
+        elif not chat.get("tools"):
+            st.warning(
+                "No research-output tool was invoked. Treat any numerical assertions as "
+                "unverified until checked against the source CSV."
+            )
         if chat.get("tools"):
             with st.expander("Research tool activity", expanded=False):
                 st.code("\n".join(chat["tools"]))
         if chat.get("timings"):
             with st.expander("Research agent timings", expanded=False):
                 st.dataframe(pd.DataFrame(chat["timings"]), use_container_width=True)
-                st.caption("Wall-clock measurements help diagnose latency; speedups are not guaranteed.")
-        else:
-            st.warning(
-                "The model did not invoke the research-output tool. "
-                "Treat any numerical assertions as unverified until checked "
-                "against the source CSV."
-            )
+                st.caption("Wall-clock measurements help diagnose latency; "
+                           "direct answers avoid Ollama but model synthesis may remain slow.")
